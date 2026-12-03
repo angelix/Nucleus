@@ -2,6 +2,7 @@ package dev.nucleusframework.webview.web.macos
 
 import dev.nucleusframework.core.runtime.NativeLibraryLoader
 import dev.nucleusframework.webview.util.KLogger
+import dev.nucleusframework.webview.web.IpcInbox
 import dev.nucleusframework.webview.web.WebViewError
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -28,7 +29,7 @@ internal object WebKitMacOsBridge {
     private val nextRequest = AtomicLong(1)
     private val pending = ConcurrentHashMap<Long, Pending>()
     private val navigateListeners = ConcurrentHashMap<Long, CopyOnWriteArrayList<(String) -> Boolean>>()
-    private val ipcQueues = ConcurrentHashMap<Long, ConcurrentLinkedQueue<String>>()
+    private val ipcInbox = IpcInbox()
     private val loadErrors = ConcurrentHashMap<Long, ConcurrentLinkedQueue<Pair<Long, WebViewError>>>()
 
     /** Registers a waiter and returns its request id; [complete] runs once, with null on failure. */
@@ -65,12 +66,7 @@ internal object WebKitMacOsBridge {
         navigateListeners[handle]?.remove(listener)
     }
 
-    fun drainIpcMessages(handle: Long): List<String> {
-        val queue = ipcQueues[handle] ?: return emptyList()
-        return buildList {
-            while (true) add(queue.poll() ?: break)
-        }
-    }
+    fun drainIpcMessages(handle: Long): List<String> = ipcInbox.drain(handle)
 
     fun drainLoadErrors(handle: Long): List<Pair<Long, WebViewError>> {
         val queue = loadErrors[handle] ?: return emptyList()
@@ -82,7 +78,7 @@ internal object WebKitMacOsBridge {
     /** Forgets [handle] and answers every request still waiting on it. */
     fun clearHandle(handle: Long) {
         navigateListeners.remove(handle)
-        ipcQueues.remove(handle)
+        ipcInbox.close(handle)
         loadErrors.remove(handle)
         pending.entries
             .filter { it.value.handle == handle }
@@ -111,7 +107,7 @@ internal object WebKitMacOsBridge {
         handle: Long,
         message: String,
     ) {
-        ipcQueues.getOrPut(handle) { ConcurrentLinkedQueue() }.add(message)
+        ipcInbox.offer(handle, message)
     }
 
     /** A main-frame load failed; [navigation] is the count of finished navigations it made. */

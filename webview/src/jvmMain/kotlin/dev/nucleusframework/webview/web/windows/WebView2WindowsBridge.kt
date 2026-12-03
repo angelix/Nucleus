@@ -2,10 +2,10 @@ package dev.nucleusframework.webview.web.windows
 
 import dev.nucleusframework.core.runtime.NativeLibraryLoader
 import dev.nucleusframework.webview.util.KLogger
+import dev.nucleusframework.webview.web.IpcInbox
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
 
@@ -33,7 +33,7 @@ internal object WebView2WindowsBridge {
     private val nextRequest = AtomicLong(1)
     private val pending = ConcurrentHashMap<Long, Pending>()
     private val navigateListeners = ConcurrentHashMap<Long, CopyOnWriteArrayList<(String) -> Boolean>>()
-    private val ipcQueues = ConcurrentHashMap<Long, ConcurrentLinkedQueue<String>>()
+    private val ipcInbox = IpcInbox()
     private val failed = ConcurrentHashMap<Long, Int>()
 
     /** Registers a waiter and returns its request id; [complete] runs once, with null on failure. */
@@ -75,17 +75,12 @@ internal object WebView2WindowsBridge {
         navigateListeners[handle]?.remove(listener)
     }
 
-    fun drainIpcMessages(handle: Long): List<String> {
-        val queue = ipcQueues[handle] ?: return emptyList()
-        return buildList {
-            while (true) add(queue.poll() ?: break)
-        }
-    }
+    fun drainIpcMessages(handle: Long): List<String> = ipcInbox.drain(handle)
 
     /** Forgets [handle] and answers every request still waiting on it. */
     fun clearHandle(handle: Long) {
         navigateListeners.remove(handle)
-        ipcQueues.remove(handle)
+        ipcInbox.close(handle)
         failed.remove(handle)
         pending.entries
             .filter { it.value.handle == handle }
@@ -116,7 +111,7 @@ internal object WebView2WindowsBridge {
     ) {
         val element = runCatching { Json.parseToJsonElement(json) }.getOrNull()
         val message = (element as? JsonPrimitive)?.takeIf { it.isString }?.content ?: json
-        ipcQueues.getOrPut(handle) { ConcurrentLinkedQueue() }.add(message)
+        ipcInbox.offer(handle, message)
     }
 
     // `handle` is part of the JNI signature; the request id identifies the waiter.
