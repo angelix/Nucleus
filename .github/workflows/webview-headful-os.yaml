@@ -1,0 +1,138 @@
+# The web view's tests on one system; called by webview-headful.yaml once that system's native
+# libraries are built.
+name: WebView headful (one system)
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        type: string
+        required: true
+      scenario:
+        type: string
+        required: false
+        default: ''
+
+jobs:
+  webview:
+    timeout-minutes: 60
+    runs-on: ${{ inputs.os }}
+    env:
+      SCENARIO_ARGS: ${{ inputs.scenario && format('-PwebviewScenario={0} --tests *named*', inputs.scenario) || '' }}
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v7
+
+      - name: Download native artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: 'natives-*'
+          merge-multiple: true
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          # Open-source cache on GitHub Actions cache; v6's default provider is proprietary.
+          cache-provider: basic
+
+      - name: Install Mesa software OpenGL (Windows)
+        if: runner.os == 'Windows'
+        # Hosted runners' display adapter exposes no usable WGL context, so the Tao scene host
+        # cannot attach (see tao-headful in pre-merge.yaml).
+        uses: f3d-app/install-mesa-windows-action@v3
+        with:
+          path: C:\hostedtoolcache\windows\Java_Temurin-Hotspot_jdk\*\x64\bin
+
+      - name: Install display stack and WebKitGTK (Linux)
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        # imagemagick: its `import` reads the window's pixels, and the X11 suite runs only with it.
+        run: >-
+          .github/scripts/apt-install.sh xvfb x11-utils openbox dbus-x11 mesa-utils libegl1 libgl1-mesa-dri
+          libgtk-3-0 libwebkit2gtk-4.1-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good imagemagick
+
+      - name: Run the web view tests (Linux, under Xvfb + openbox)
+        if: runner.os == 'Linux'
+        # The step below decides: Xvfb takes no input devices, so the suite cannot pass here.
+        continue-on-error: true
+        env:
+          # The runner's AppArmor profile denies the user namespaces WebKit's sandbox is made of.
+          WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: '1'
+        run: |
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1600x1200x24 &
+          for i in $(seq 1 50); do xdpyinfo -display :99 >/dev/null 2>&1 && break; sleep 0.2; done
+          openbox &
+          sleep 1
+          dbus-run-session -- ./gradlew :webview:jvmTest $SCENARIO_ARGS
+
+      # Under Xvfb no input device reaches the X server: every scenario of the X11 suite reports
+      # that real input is missing, and the ones that click or type fail. Everything else must
+      # hold: the unit tests, and every other check of the scenarios that need no input.
+      - name: Judge the Linux results without real input
+        if: runner.os == 'Linux'
+        run: |
+          python3 - <<'PY'
+          import glob, os, sys
+          import xml.etree.ElementTree as ET
+
+          no_input = ["channel", "channel-frames", "channel-stale", "channel-forgery",
+                      "channel-page-changes", "popups", "media-capture"]
+          scenario = os.environ.get("SCENARIO", "")
+          if scenario:
+              no_input = [s for s in no_input if s == scenario]
+          failed = False
+          reports = glob.glob("webview/build/test-results/jvmTest/*.xml")
+          if not reports:
+              print("FAIL no test report: the tests did not run")
+              failed = True
+          for report in sorted(reports):
+              root = ET.parse(report).getroot()
+              if "LinuxX11WebViewTortureTest" in root.get("name", ""):
+                  continue
+              bad = int(root.get("failures", 0)) + int(root.get("errors", 0))
+              if bad:
+                  print(f"FAIL {root.get('name')}: {bad} failed")
+                  failed = True
+          for name in no_input:
+              path = f"webview/build/torture/{name}.log"
+              if not os.path.exists(path):
+                  print(f"FAIL {name}: did not run")
+                  failed = True
+                  continue
+              lines = open(path, errors="replace").read().splitlines()
+              bad = [l for l in lines if l.startswith("CHECK fail") and "real input needs uinput" not in l]
+              ok = sum(1 for l in lines if l.startswith("CHECK ok"))
+              done = any(l.startswith("DONE") for l in lines)
+              if bad or not done or ok < 2:
+                  print(f"FAIL {name}: {ok} checks passed, finished={done}")
+                  print("\n".join("     " + l for l in bad))
+                  failed = True
+              else:
+                  print(f"ok   {name}: {ok} checks passed")
+          sys.exit(1 if failed else 0)
+          PY
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+
+      - name: Run the web view tests
+        if: runner.os != 'Linux'
+        shell: bash
+        run: ./gradlew :webview:jvmTest $SCENARIO_ARGS
+
+      - name: Upload the scenarios' logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: webview-headful-${{ inputs.os }}
+          path: |
+            webview/build/torture/
+            webview/build/reports/tests/jvmTest/
+            webview/build/test-results/jvmTest/
+          if-no-files-found: ignore

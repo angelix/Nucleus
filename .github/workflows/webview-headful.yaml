@@ -1,0 +1,107 @@
+# Runs the web view's tests on the three desktop systems: the unit tests and the headful
+# suites (webview/src/jvmTest/.../torture), which host real engines in real Tao windows.
+# pre-merge runs neither headful suite: they need a desktop.
+#
+# Linux runs under Xvfb, so only the X11 suite takes part there; the Wayland suite needs a
+# Wayland session and a writable /dev/uinput.
+name: WebView headful
+
+on:
+  push:
+    branches:
+      - 'attested-channel'
+      - 'attested-channel-*'
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: 'One scenario by name (the "named scenario" test of each suite); empty runs everything'
+        required: false
+        default: ''
+
+concurrency:
+  group: webview-headful-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # One call per system, as in pre-merge: a system's tests wait for its own libraries only, not
+  # for a runner of another system.
+  natives-linux:
+    uses: ./.github/workflows/build-natives.yaml
+    with:
+      platforms: linux
+
+  natives-macos:
+    uses: ./.github/workflows/build-natives.yaml
+    with:
+      platforms: macos
+
+  natives-windows:
+    uses: ./.github/workflows/build-natives.yaml
+    with:
+      platforms: windows
+
+  linux:
+    needs: natives-linux
+    uses: ./.github/workflows/webview-headful-os.yaml
+    with:
+      os: ubuntu-24.04
+      scenario: ${{ inputs.scenario }}
+
+  macos:
+    needs: natives-macos
+    uses: ./.github/workflows/webview-headful-os.yaml
+    with:
+      os: macos-latest
+      scenario: ${{ inputs.scenario }}
+
+  windows:
+    needs: natives-windows
+    uses: ./.github/workflows/webview-headful-os.yaml
+    with:
+      os: windows-latest
+      scenario: ${{ inputs.scenario }}
+
+  # What ktlintFormat and apiDump change, as a patch to apply to the branch, then the module's
+  # static checks (ktlint, detekt, the API dump) on the result.
+  tidy:
+    needs: natives-linux
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v7
+
+      # Without this runner's libraries every Gradle task would first compile them here.
+      - name: Download native artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: natives-linux-x64
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      - name: Format and dump the API
+        run: ./gradlew :webview:ktlintFormat :webview:apiDump --continue || true
+
+      - name: Write the patch
+        run: |
+          git status --short
+          git diff -- webview > webview-tidy.patch
+          wc -l webview-tidy.patch
+
+      - name: Upload the patch
+        uses: actions/upload-artifact@v7
+        with:
+          name: webview-tidy
+          path: webview-tidy.patch
+
+      - name: Static checks on the result
+        run: ./gradlew :webview:check -x jvmTest --continue
