@@ -299,6 +299,7 @@ static const int64_t kPendingLoadTimeoutNs = 10LL * NSEC_PER_SEC;
         [wv removeObserver:self forKeyPath:key context:kKvoContext];
     }
     wv.navigationDelegate = nil;
+    wv.UIDelegate = nil;
     // WebKit raises when a reply handler goes away uncalled: every page still waiting is told.
     NSArray<void (^)(id, NSString *)> *waiting = _pendingReplies.allValues;
     _pendingReplies = nil;
@@ -411,6 +412,39 @@ static const int64_t kPendingLoadTimeoutNs = 10LL * NSEC_PER_SEC;
     (void)webView;
     [self settleNavigation:_pendingNavigation];
     [self refreshCache];
+}
+
+/* ── WKUIDelegate ── */
+
+/*
+ * Never a second window. A popup (window.open, target=_blank) loads in this view, and only when
+ * the main frame asked for an http(s) URL: a frame, possibly of another origin, must not
+ * navigate the host's view, and about:blank, javascript:, file:, data: and blob: popups are
+ * ignored.
+ */
+- (WKWebView *)webView:(WKWebView *)webView
+    createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration
+               forNavigationAction:(WKNavigationAction *)action
+                    windowFeatures:(WKWindowFeatures *)windowFeatures {
+    (void)configuration;
+    (void)windowFeatures;
+    NSString *scheme = action.request.URL.scheme.lowercaseString;
+    BOOL web = [scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"];
+    if (action.sourceFrame.isMainFrame && web) [webView loadRequest:action.request];
+    return nil;
+}
+
+/* Camera and microphone are refused, without the prompt WebKit would otherwise show. */
+- (void)webView:(WKWebView *)webView
+    requestMediaCapturePermissionForOrigin:(WKSecurityOrigin *)origin
+                          initiatedByFrame:(WKFrameInfo *)frame
+                                      type:(WKMediaCaptureType)type
+                           decisionHandler:(void (^)(WKPermissionDecision))decisionHandler API_AVAILABLE(macos(12.0)) {
+    (void)webView;
+    (void)origin;
+    (void)frame;
+    (void)type;
+    decisionHandler(WKPermissionDecisionDeny);
 }
 
 @end
@@ -531,6 +565,7 @@ JNIEXPORT jlong JNICALL Java_dev_nucleusframework_webview_web_macos_WebKitMacOsB
         handler.owner = view;
         channelHandler.owner = view;
         webView.navigationDelegate = view;
+        webView.UIDelegate = view;
 
         os_unfair_lock_lock(&g_views_lock);
         g_views[@(handle)] = view;

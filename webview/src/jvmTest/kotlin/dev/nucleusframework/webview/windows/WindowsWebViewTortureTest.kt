@@ -37,6 +37,10 @@ class WindowsWebViewTortureTest : WebViewTortureSuite(System.getProperty("os.nam
 
     @Test fun `the channel outlives what a page does to itself`() = scenario("channel-page-changes")
 
+    @Test fun `a page never gets a second window`() = scenario("popups")
+
+    @Test fun `the camera is refused without a prompt`() = scenario("media-capture")
+
     @Test fun `cookies round-trip under parallel calls`() = scenario("cookies")
 
     @Test fun `concurrent captures each get an image`() = scenario("screenshot")

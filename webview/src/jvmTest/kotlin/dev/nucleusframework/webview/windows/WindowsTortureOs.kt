@@ -42,6 +42,9 @@ internal object WindowsTortureOs : TortureOs {
     // loadHtml navigates to a data: URL, which has no origin and takes none from a base URL.
     override val htmlTakesBaseUrlOrigin: Boolean = false
 
+    // WebView2 names the frame a popup comes from.
+    override val popupsLoadInPlace: Boolean = true
+
     override val scenarios: Map<String, (Harness, kotlin.random.Random, Int) -> Unit> =
         mapOf(
             "subclass" to { h, _, _ -> subclass(h) },

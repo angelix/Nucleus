@@ -85,6 +85,10 @@ class LinuxWebViewTortureTest :
 
     @Test fun `the channel outlives what a page does to itself`() = scenario("channel-page-changes")
 
+    @Test fun `a page never gets a second window`() = scenario("popups")
+
+    @Test fun `the camera is refused without a prompt`() = scenario("media-capture")
+
     @Test fun `the app exits cleanly while Compose holds the keyboard over a WebView`() =
         scenario("exit-focused", timeoutS = 60) { exitCode, _ ->
             assertTrue(exitCode == 0, "the JVM exited with $exitCode")

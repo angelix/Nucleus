@@ -458,6 +458,8 @@ private val sharedScenarios: Map<String, (Harness, Random, Int) -> Unit> =
         "channel-stale" to { h, _, _ -> channelStaleReplies(h) },
         "channel-forgery" to { h, _, _ -> channelForgery(h) },
         "channel-page-changes" to { h, _, _ -> channelPageChanges(h) },
+        "popups" to { h, _, _ -> popups(h) },
+        "media-capture" to { h, _, _ -> mediaCapture(h) },
     )
 
 private fun run(

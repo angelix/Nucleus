@@ -93,6 +93,8 @@ struct WebView {
     EventRegistrationToken webMessage{};
     EventRegistrationToken resourceRequested{};
     EventRegistrationToken contentLoading{};
+    EventRegistrationToken permissionRequested{};
+    EventRegistrationToken newWindowRequested{};
 
     /* Counts top-level documents (UI thread): what the attested channel runs for an earlier one
      * is dropped. */

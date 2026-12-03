@@ -190,6 +190,34 @@ static void publishHistory(WebView *v) {
     if (SUCCEEDED(v->webview->get_CanGoForward(&b))) v->canGoForward.store(b == TRUE);
 }
 
+/* True for an http: or https: URL; the scheme is compared without regard to case. */
+static bool isHttpUrl(const std::wstring &url) {
+    size_t colon = url.find(L':');
+    if (colon == std::wstring::npos) return false;
+    std::wstring scheme;
+    for (size_t i = 0; i < colon; ++i) {
+        wchar_t c = url[i];
+        scheme.push_back(c >= L'A' && c <= L'Z' ? static_cast<wchar_t>(c - L'A' + L'a') : c);
+    }
+    return scheme == L"http" || scheme == L"https";
+}
+
+/*
+ * True only when the runtime says that the main frame asked for the new window. A runtime
+ * without ICoreWebView2NewWindowRequestedEventArgs3 / ICoreWebView2FrameInfo2 cannot say, so
+ * the request counts as a frame's.
+ */
+static bool requestedByMainFrame(ICoreWebView2NewWindowRequestedEventArgs *args) {
+    ComPtr<ICoreWebView2NewWindowRequestedEventArgs3> args3;
+    if (FAILED(args->QueryInterface(IID_PPV_ARGS(args3.GetAddressOf()))) || !args3) return false;
+    ComPtr<ICoreWebView2FrameInfo> frame;
+    if (FAILED(args3->get_OriginalSourceFrameInfo(&frame)) || !frame) return false;
+    ComPtr<ICoreWebView2FrameInfo2> frame2;
+    if (FAILED(frame.As(&frame2)) || !frame2) return false;
+    COREWEBVIEW2_FRAME_KIND kind = COREWEBVIEW2_FRAME_KIND_UNKNOWN;
+    return SUCCEEDED(frame2->get_FrameKind(&kind)) && kind == COREWEBVIEW2_FRAME_KIND_MAIN_FRAME;
+}
+
 static void hookEvents(WebView *v) {
     jlong h = v->handle;
     v->webview->add_NavigationStarting(
@@ -300,6 +328,37 @@ static void hookEvents(WebView *v) {
                 return S_OK;
             }).Get(),
         &v->webMessage);
+    /* Camera and microphone are refused, without WebView2's prompt; every other permission keeps
+     * WebView2's default. */
+    v->webview->add_PermissionRequested(
+        Callback<ICoreWebView2PermissionRequestedEventHandler>(
+            [](ICoreWebView2 *, ICoreWebView2PermissionRequestedEventArgs *args) -> HRESULT {
+                COREWEBVIEW2_PERMISSION_KIND kind = COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
+                if (SUCCEEDED(args->get_PermissionKind(&kind)) &&
+                    (kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA || kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE)) {
+                    args->put_State(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                }
+                return S_OK;
+            }).Get(),
+        &v->permissionRequested);
+    /* Never a second window: WebView2 would open one of its own, outside the application. A
+     * popup (window.open, target=_blank) loads in this view, and only when the main frame asked
+     * for an http(s) URL: a frame, possibly of another origin, must not navigate the host's
+     * view, and about:blank, javascript:, file:, data: and blob: popups are ignored. */
+    v->webview->add_NewWindowRequested(
+        Callback<ICoreWebView2NewWindowRequestedEventHandler>(
+            [](ICoreWebView2 *wv, ICoreWebView2NewWindowRequestedEventArgs *args) -> HRESULT {
+                args->put_Handled(TRUE);
+                if (!requestedByMainFrame(args)) return S_OK;
+                LPWSTR uri = nullptr;
+                if (SUCCEEDED(args->get_Uri(&uri)) && uri) {
+                    std::wstring url(uri);
+                    if (isHttpUrl(url)) wv->Navigate(url.c_str());
+                }
+                if (uri) CoTaskMemFree(uri);
+                return S_OK;
+            }).Get(),
+        &v->newWindowRequested);
     v->webview->AddWebResourceRequestedFilter(WEBVIEW_SERVED_ORIGIN L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
     v->webview->add_WebResourceRequested(
         Callback<ICoreWebView2WebResourceRequestedEventHandler>(
@@ -341,6 +400,8 @@ static void unhookEvents(WebView *v) {
         v->webview->remove_DocumentTitleChanged(v->titleChanged);
         v->webview->remove_WebMessageReceived(v->webMessage);
         v->webview->remove_ContentLoading(v->contentLoading);
+        v->webview->remove_PermissionRequested(v->permissionRequested);
+        v->webview->remove_NewWindowRequested(v->newWindowRequested);
         v->webview->remove_WebResourceRequested(v->resourceRequested);
     }
     if (v->compController) v->compController->remove_CursorChanged(v->cursorChanged);

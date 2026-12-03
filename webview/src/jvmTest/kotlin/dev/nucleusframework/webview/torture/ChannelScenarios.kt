@@ -1,10 +1,8 @@
 package dev.nucleusframework.webview.torture
 
-import com.sun.net.httpserver.HttpServer
 import dev.nucleusframework.webview.web.AttestedMessage
 import dev.nucleusframework.webview.web.AttestedMessageChannel
 import dev.nucleusframework.webview.web.WebContent
-import java.net.InetSocketAddress
 import java.net.URLEncoder
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -18,8 +16,6 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 private const val CHANNEL = "tortureChan"
 private const val MAIN = "https://main.torture.test/"
-private const val MARKER = "(document.getElementById('marker')||{}).textContent||''"
-private const val HTTP_OK = 200
 
 private class Request(
     val message: AttestedMessage,
@@ -54,12 +50,6 @@ private fun load(
     onMain { slot.state.content = WebContent.Data(html, baseUrl = baseUrl) }
     return waitFor(15_000) { h.jsString(slot, MARKER) == marker }
 }
-
-private fun document(
-    marker: String,
-    script: String,
-    head: String = "",
-): String = "<html><head>$head</head><body><div id=\"marker\">$marker</div><script>$script</script></body></html>"
 
 /** Answers every request that arrives with what [answer] makes of it, until the scenario ends. */
 private fun answering(
@@ -97,7 +87,7 @@ internal fun channelRoundTrip(h: Harness) {
         "var body = ${asciiJsString(body)};" +
             "window.$CHANNEL.postMessage(body).then(function (r) {" +
             " window.__reply = (r === 'pong:' + body) ? 'ok' : 'bad:' + r.length; });"
-    check(load(h, slot, "round-trip", document("round-trip", script)), "the page loaded")
+    check(load(h, slot, "round-trip", markedPage("round-trip", script)), "the page loaded")
     check(waitFor(10_000) { h.jsString(slot, "window.__reply||''") == "ok" }, "the reply resolved the page's promise")
     val first = requests.firstOrNull()?.message
     check(first?.body == body, "the body arrived intact (${first?.body?.length} units)")
@@ -120,7 +110,7 @@ internal fun channelRoundTrip(h: Harness) {
     cases.forEachIndexed { i, (baseUrl, serialised) ->
         val tag = "origin-$i"
         val post = "window.$CHANNEL.postMessage('$tag').then(function (r) { window.__reply = r; });"
-        check(load(h, slot, tag, document(tag, post), baseUrl), "the page of $baseUrl loaded")
+        check(load(h, slot, tag, markedPage(tag, post), baseUrl), "the page of $baseUrl loaded")
         check(waitFor(10_000) { h.jsString(slot, "window.__reply||''") == "pong:$tag" }, "$tag was answered")
         val message = requests.map { it.message }.firstOrNull { it.body == tag }
         val expected = if (h.os.htmlTakesBaseUrlOrigin) serialised else "null"
@@ -129,26 +119,18 @@ internal fun channelRoundTrip(h: Harness) {
     }
 
     // A page reached by a real navigation: every engine gives it the origin it was served from.
-    val served =
-        document("served", "window.$CHANNEL.postMessage('served').then(function (r) { window.__reply = r; });")
-    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-    server.createContext("/") { exchange ->
-        val bytes = served.toByteArray()
-        exchange.responseHeaders.add("Content-Type", "text/html; charset=utf-8")
-        exchange.sendResponseHeaders(HTTP_OK, bytes.size.toLong())
-        exchange.responseBody.use { it.write(bytes) }
-    }
-    server.start()
-    try {
-        val origin = "http://127.0.0.1:${server.address.port}"
-        onMain { slot.state.webView!!.loadUrl("$origin/") }
+    LocalPages().use { site ->
+        val post = "window.$CHANNEL.postMessage('served').then(function (r) { window.__reply = r; });"
+        site["/"] = markedPage("served", post)
+        onMain { slot.state.webView!!.loadUrl("${site.origin}/") }
         check(waitFor(15_000) { h.jsString(slot, MARKER) == "served" }, "the served page loaded")
         check(waitFor(10_000) { h.jsString(slot, "window.__reply||''") == "pong:served" }, "it was answered")
         val message = requests.map { it.message }.firstOrNull { it.body == "served" }
-        check(message?.origin == origin, "a page served from $origin is attested as that (${message?.origin})")
+        check(
+            message?.origin == site.origin,
+            "a page served from ${site.origin} is attested as that (${message?.origin})",
+        )
         check(message?.isMainFrame == true, "and as the main frame")
-    } finally {
-        server.stop(0)
     }
     answers.interrupt()
 }
@@ -214,7 +196,7 @@ internal fun channelStaleReplies(h: Harness) {
     val (slot, requests) = channelSlot(h)
 
     fun asking(tag: String) =
-        document(tag, "window.$CHANNEL.postMessage('$tag').then(function (r) { document.__reply = r; });")
+        markedPage(tag, "window.$CHANNEL.postMessage('$tag').then(function (r) { document.__reply = r; });")
     check(load(h, slot, "stale-a", asking("stale-a")), "the first page loaded")
     check(waitFor(10_000) { requests.size == 1 }, "the first page asked")
     // Same origin, new document: on Windows its first request has the id the old one's had.
@@ -231,7 +213,7 @@ internal fun channelStaleReplies(h: Harness) {
 
     // A reply held for a released WebView against a later one.
     val (first, firstRequests) = channelSlot(h, id = 2)
-    check(load(h, first, "held-a", document("held-a", "window.$CHANNEL.postMessage('first');")), "WebView 2 loaded")
+    check(load(h, first, "held-a", markedPage("held-a", "window.$CHANNEL.postMessage('first');")), "WebView 2 loaded")
     check(waitFor(10_000) { firstRequests.size == 1 }, "WebView 2 asked")
     h.remove(first)
     h.remove(slot)
@@ -312,7 +294,7 @@ internal fun channelForgery(h: Harness) {
         fire(window, 'reply', forgedReply);
         fire(ownPipe, 'reply', forgedReply);
         """.trimIndent()
-    check(load(h, slot, "forgery", document("forgery", script)), "the page loaded")
+    check(load(h, slot, "forgery", markedPage("forgery", script)), "the page loaded")
     check(
         waitFor(10_000) { h.jsString(slot, "String(window.__reply)") != "undefined" },
         "the page's request was answered",
@@ -353,7 +335,7 @@ internal fun channelPageChanges(h: Harness) {
             location.hash = 'changed';
         };
         """.trimIndent()
-    check(load(h, slot, "changes", document("changes", change)), "the page loaded")
+    check(load(h, slot, "changes", markedPage("changes", change)), "the page loaded")
     check(waitFor(10_000) { requests.size == 1 }, "the page asked")
     // Neither a document loading in a frame nor a navigation inside the page is a new top document:
     // the reply it waits for still lands, and the page can still post.
@@ -379,7 +361,7 @@ internal fun channelPageChanges(h: Harness) {
     // site did not sign. The channel is the host's, so it is there regardless.
     requests.clear()
     val policy = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'none'\">"
-    val refused = document("policy", "window.__pageScriptRan = true;", head = policy)
+    val refused = markedPage("policy", "window.__pageScriptRan = true;", head = policy)
     check(load(h, slot, "policy", refused), "the page loaded")
     check(
         h.jsString(slot, "String(window.__pageScriptRan)") == "undefined",
@@ -407,7 +389,7 @@ internal fun channelPageChanges(h: Harness) {
             document.close();
         };
         """.trimIndent()
-    check(load(h, slot, "rewrite", document("rewrite", rewrite)), "the page loaded")
+    check(load(h, slot, "rewrite", markedPage("rewrite", rewrite)), "the page loaded")
     check(waitFor(10_000) { requests.size == 1 }, "the page asked")
     h.js(slot, "window.__rewrite(); 'x'")
     check(waitFor(10_000) { h.jsString(slot, MARKER) == "rewritten" }, "the page rewrote itself")

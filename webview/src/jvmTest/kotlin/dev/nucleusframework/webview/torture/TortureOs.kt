@@ -38,6 +38,12 @@ internal interface TortureOs {
      */
     val channelHearsFrames: Boolean get() = false
 
+    /**
+     * Whether a popup the top document opens for an http(s) URL loads in the view itself. Where the
+     * engine does not say which frame asked for a popup, every popup is ignored.
+     */
+    val popupsLoadInPlace: Boolean get() = false
+
     /** Scenarios that only exist on this OS, by name. */
     val scenarios: Map<String, (h: Harness, random: Random, iterations: Int) -> Unit>
 }

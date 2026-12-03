@@ -51,6 +51,9 @@ internal object MacTortureOs : TortureOs {
     // WebKit says which frame sent a script message, so the channel hears every frame.
     override val channelHearsFrames: Boolean = true
 
+    // WebKit names the frame a popup comes from.
+    override val popupsLoadInPlace: Boolean = true
+
     override val scenarios: Map<String, (Harness, Random, Int) -> Unit> =
         mapOf(
             "keyboard" to { h, _, _ -> keyboard(h) },

@@ -81,6 +81,10 @@ class MacWebViewTortureTest : WebViewTortureSuite(System.getProperty("os.name").
 
     @Test fun `the channel outlives what a page does to itself`() = scenario("channel-page-changes")
 
+    @Test fun `a page never gets a second window`() = scenario("popups")
+
+    @Test fun `the camera is refused without a prompt`() = scenario("media-capture")
+
     @Test fun `the JVM exits with live WebViews`() =
         scenario("exit-live", timeoutS = 60) { exitCode, _ ->
             assertTrue(exitCode == 0, "the JVM exited with $exitCode")

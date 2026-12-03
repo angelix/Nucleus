@@ -20,7 +20,7 @@
 #include <jni.h>
 #include <stdint.h>
 
-@interface NucleusWebView : NSObject <WKNavigationDelegate>
+@interface NucleusWebView : NSObject <WKNavigationDelegate, WKUIDelegate>
 
 @property (nonatomic, readonly) jlong handle;
 /* Nil once released. Main thread only. */
