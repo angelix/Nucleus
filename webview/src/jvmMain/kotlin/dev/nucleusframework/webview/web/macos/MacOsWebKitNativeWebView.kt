@@ -3,6 +3,8 @@ package dev.nucleusframework.webview.web.macos
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import dev.nucleusframework.webview.util.KLogger
+import dev.nucleusframework.webview.web.AttestedChannelScripts
+import dev.nucleusframework.webview.web.AttestedMessageChannel
 import dev.nucleusframework.webview.web.NativeWebView
 import dev.nucleusframework.webview.web.WebViewError
 import dev.nucleusframework.window.tao.NucleusPlatformView
@@ -30,6 +32,7 @@ internal class MacOsWebKitNativeWebView(
     zoomLevel: Double = 1.0,
     transparent: Boolean = false,
     backgroundColor: Color = Color.White,
+    messageChannel: AttestedMessageChannel? = null,
 ) : NativeWebView() {
     private val handle: Long =
         if (!WebKitMacOsBridge.isLoaded) {
@@ -46,8 +49,15 @@ internal class MacOsWebKitNativeWebView(
                 zoomLevel = zoomLevel,
                 transparent = transparent,
                 backgroundArgb = backgroundColor.toArgb(),
+                channelName = messageChannel?.name,
+                channelShim = messageChannel?.let { AttestedChannelScripts.macosShim(it.name) },
             )
         }
+
+    init {
+        // No page exists yet, so no message can arrive before the channel is known.
+        if (handle != 0L && messageChannel != null) WebKitMacOsBridge.registerChannel(handle, messageChannel)
+    }
 
     @Volatile private var released = false
 

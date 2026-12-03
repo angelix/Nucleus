@@ -453,6 +453,11 @@ private val sharedScenarios: Map<String, (Harness, Random, Int) -> Unit> =
         "window-close" to { h, r, _ -> windowClose(h, r) },
         "interceptor" to { h, _, _ -> interceptor(h) },
         "rehost" to { h, _, _ -> rehost(h) },
+        "channel" to { h, _, _ -> channelRoundTrip(h) },
+        "channel-frames" to { h, _, _ -> channelFrames(h) },
+        "channel-stale" to { h, _, _ -> channelStaleReplies(h) },
+        "channel-forgery" to { h, _, _ -> channelForgery(h) },
+        "channel-page-changes" to { h, _, _ -> channelPageChanges(h) },
     )
 
 private fun run(

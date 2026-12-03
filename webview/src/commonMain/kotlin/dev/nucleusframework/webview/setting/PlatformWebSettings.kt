@@ -1,6 +1,7 @@
 package dev.nucleusframework.webview.setting
 
 import androidx.compose.ui.graphics.Color
+import dev.nucleusframework.webview.web.AttestedMessageChannel
 
 /**
  * Platform-specific settings containers.
@@ -30,6 +31,11 @@ public sealed class PlatformWebSettings {
         var incognito: Boolean = false,
         var autoplayWithoutUserInteraction: Boolean = false,
         var focused: Boolean = true,
+        /**
+         * Page→host channel whose messages carry the origin and frame of their sender as the engine
+         * reports them, or null for none. Read when the native view is created.
+         */
+        var messageChannel: AttestedMessageChannel? = null,
     ) : PlatformWebSettings()
 
     /** `WKWebView` options on iOS, ignored on other platforms. */

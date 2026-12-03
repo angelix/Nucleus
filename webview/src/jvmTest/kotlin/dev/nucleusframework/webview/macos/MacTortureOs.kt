@@ -48,6 +48,9 @@ internal object MacTortureOs : TortureOs {
     // JavaScriptCore strings are UTF-16 end to end: everything comes back as sent.
     override fun engineString(s: String): String = s
 
+    // WebKit says which frame sent a script message, so the channel hears every frame.
+    override val channelHearsFrames: Boolean = true
+
     override val scenarios: Map<String, (Harness, Random, Int) -> Unit> =
         mapOf(
             "keyboard" to { h, _, _ -> keyboard(h) },

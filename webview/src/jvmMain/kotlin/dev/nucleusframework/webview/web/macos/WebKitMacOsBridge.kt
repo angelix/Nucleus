@@ -2,11 +2,14 @@ package dev.nucleusframework.webview.web.macos
 
 import dev.nucleusframework.core.runtime.NativeLibraryLoader
 import dev.nucleusframework.webview.util.KLogger
+import dev.nucleusframework.webview.web.AttestedMessage
+import dev.nucleusframework.webview.web.AttestedMessageChannel
 import dev.nucleusframework.webview.web.IpcInbox
 import dev.nucleusframework.webview.web.WebViewError
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -31,6 +34,7 @@ internal object WebKitMacOsBridge {
     private val navigateListeners = ConcurrentHashMap<Long, CopyOnWriteArrayList<(String) -> Boolean>>()
     private val ipcInbox = IpcInbox()
     private val loadErrors = ConcurrentHashMap<Long, ConcurrentLinkedQueue<Pair<Long, WebViewError>>>()
+    private val channels = ConcurrentHashMap<Long, AttestedMessageChannel>()
 
     /** Registers a waiter and returns its request id; [complete] runs once, with null on failure. */
     fun <T> request(
@@ -66,6 +70,14 @@ internal object WebKitMacOsBridge {
         navigateListeners[handle]?.remove(listener)
     }
 
+    /** Messages of the attested channel of [handle] go to [channel] from now on. */
+    fun registerChannel(
+        handle: Long,
+        channel: AttestedMessageChannel,
+    ) {
+        channels[handle] = channel
+    }
+
     fun drainIpcMessages(handle: Long): List<String> = ipcInbox.drain(handle)
 
     fun drainLoadErrors(handle: Long): List<Pair<Long, WebViewError>> {
@@ -80,6 +92,7 @@ internal object WebKitMacOsBridge {
         navigateListeners.remove(handle)
         ipcInbox.close(handle)
         loadErrors.remove(handle)
+        channels.remove(handle)
         pending.entries
             .filter { it.value.handle == handle }
             .forEach { answer(it.key, null) }
@@ -108,6 +121,32 @@ internal object WebKitMacOsBridge {
         message: String,
     ) {
         ipcInbox.offer(handle, message)
+    }
+
+    /**
+     * A page posted [body] on the attested channel. [origin] and [isMainFrame] are WebKit's account of
+     * the sending frame; the page's promise waits for [nativeChannelReply] with [replyId], which the
+     * native side rejects when the view is released first.
+     */
+    @JvmStatic
+    fun nativeOnChannelMessage(
+        handle: Long,
+        replyId: Long,
+        origin: String,
+        isMainFrame: Boolean,
+        body: String,
+    ) {
+        val channel = channels[handle]
+        if (channel == null) {
+            KLogger.w(tag = "WKWebView") { "a channel message arrived for a view without a channel" }
+            return
+        }
+        val replied = AtomicBoolean(false)
+        runCatching {
+            channel.onMessage(AttestedMessage(body = body, origin = origin, isMainFrame = isMainFrame)) { payload ->
+                if (replied.compareAndSet(false, true)) nativeChannelReply(handle, replyId, payload)
+            }
+        }.onFailure { KLogger.e(it, tag = "WKWebView") { "channel \"${channel.name}\" onMessage threw" } }
     }
 
     /** A main-frame load failed; [navigation] is the count of finished navigations it made. */
@@ -167,6 +206,8 @@ internal object WebKitMacOsBridge {
         zoomLevel: Double,
         transparent: Boolean,
         backgroundArgb: Int,
+        channelName: String?,
+        channelShim: String?,
     ): Long
 
     /** Main thread only: the `NSView*` with a reference of its own, released by [nativeReleaseNsView]. */
@@ -175,6 +216,13 @@ internal object WebKitMacOsBridge {
     @JvmStatic external fun nativeReleaseNsView(nsView: Long)
 
     @JvmStatic external fun nativeRelease(handle: Long)
+
+    /** Resolves the page's promise of the channel message [replyId] with [payload]. Any thread. */
+    @JvmStatic external fun nativeChannelReply(
+        handle: Long,
+        replyId: Long,
+        payload: String,
+    )
 
     @JvmStatic external fun nativeLoadUrl(
         handle: Long,

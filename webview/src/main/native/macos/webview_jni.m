@@ -5,6 +5,7 @@ static JavaVM *g_jvm = NULL;
 static jclass g_bridge = NULL;
 static jmethodID g_on_navigate = NULL;
 static jmethodID g_on_ipc = NULL;
+static jmethodID g_on_channel = NULL;
 static jmethodID g_on_js_result = NULL;
 static jmethodID g_on_cookies = NULL;
 static jmethodID g_on_screenshot = NULL;
@@ -21,11 +22,14 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     (*env)->DeleteLocalRef(env, local);
     g_on_navigate = (*env)->GetStaticMethodID(env, g_bridge, "nativeOnNavigate", "(JLjava/lang/String;)Z");
     g_on_ipc = (*env)->GetStaticMethodID(env, g_bridge, "nativeOnIpcMessage", "(JLjava/lang/String;)V");
+    g_on_channel = (*env)->GetStaticMethodID(env, g_bridge, "nativeOnChannelMessage",
+                                             "(JJLjava/lang/String;ZLjava/lang/String;)V");
     g_on_js_result = (*env)->GetStaticMethodID(env, g_bridge, "nativeOnJsResult", "(JJLjava/lang/String;)V");
     g_on_cookies = (*env)->GetStaticMethodID(env, g_bridge, "nativeOnCookiesResult", "(JJLjava/lang/String;)V");
     g_on_screenshot = (*env)->GetStaticMethodID(env, g_bridge, "nativeOnScreenshotResult", "(JJ[B)V");
     g_on_load_error = (*env)->GetStaticMethodID(env, g_bridge, "nativeOnLoadError", "(JJILjava/lang/String;)V");
-    if (!g_on_navigate || !g_on_ipc || !g_on_js_result || !g_on_cookies || !g_on_screenshot || !g_on_load_error) {
+    if (!g_on_navigate || !g_on_ipc || !g_on_channel || !g_on_js_result || !g_on_cookies || !g_on_screenshot ||
+        !g_on_load_error) {
         nucleus_jni_clear_exception(env);
         return JNI_ERR;
     }
@@ -134,6 +138,24 @@ void webview_call_ipc(jlong handle, NSString *message) {
     (*env)->CallStaticVoidMethod(env, g_bridge, g_on_ipc, handle, jmsg);
     if (jmsg != NULL) (*env)->DeleteLocalRef(env, jmsg);
     nucleus_jni_clear_exception(env);
+}
+
+BOOL webview_call_channel(jlong handle, jlong replyId, NSString *origin, BOOL isMainFrame, NSString *body) {
+    JNIEnv *env = webview_env();
+    if (env == NULL) return NO;
+    jstring jorigin = webview_j_string(env, origin);
+    jstring jbody = webview_j_string(env, body);
+    BOOL delivered = NO;
+    if (jorigin != NULL && jbody != NULL) {
+        (*env)->CallStaticVoidMethod(env, g_bridge, g_on_channel, handle, replyId, jorigin,
+                                     isMainFrame ? JNI_TRUE : JNI_FALSE, jbody);
+        delivered = YES;
+    }
+    if (jorigin != NULL) (*env)->DeleteLocalRef(env, jorigin);
+    if (jbody != NULL) (*env)->DeleteLocalRef(env, jbody);
+    // A string that could not be made (OutOfMemoryError) or a callback that threw: not delivered.
+    if (nucleus_jni_clear_exception(env)) return NO;
+    return delivered;
 }
 
 void webview_call_js_result(jlong handle, jlong requestId, NSString *json) {

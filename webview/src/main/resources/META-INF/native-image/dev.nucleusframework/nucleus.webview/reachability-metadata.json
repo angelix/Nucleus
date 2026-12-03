@@ -22,6 +22,7 @@
       "methods": [
         { "name": "nativeOnNavigate", "parameterTypes": ["long", "java.lang.String"] },
         { "name": "nativeOnIpcMessage", "parameterTypes": ["long", "java.lang.String"] },
+        { "name": "nativeOnChannelMessage", "parameterTypes": ["long", "long", "java.lang.String", "boolean", "java.lang.String"] },
         { "name": "nativeOnJsResult", "parameterTypes": ["long", "long", "java.lang.String"] },
         { "name": "nativeOnCookiesResult", "parameterTypes": ["long", "long", "java.lang.String"] },
         { "name": "nativeOnScreenshotResult", "parameterTypes": ["long", "long", "byte[]"] },
@@ -125,6 +126,7 @@
       "methods": [
         { "name": "nativeOnNavigate", "parameterTypes": ["long", "java.lang.String"] },
         { "name": "nativeOnIpcMessage", "parameterTypes": ["long", "java.lang.String"] },
+        { "name": "nativeOnChannelMessage", "parameterTypes": ["long", "long", "java.lang.String", "boolean", "java.lang.String"] },
         { "name": "nativeOnJsResult", "parameterTypes": ["long", "long", "java.lang.String"] },
         { "name": "nativeOnCookiesResult", "parameterTypes": ["long", "long", "java.lang.String"] },
         { "name": "nativeOnScreenshotResult", "parameterTypes": ["long", "long", "byte[]"] },

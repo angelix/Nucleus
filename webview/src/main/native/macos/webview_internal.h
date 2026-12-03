@@ -51,6 +51,12 @@
 
 - (BOOL)isLoading;
 
+/*
+ * Settles the promise of the attested-channel message [replyId]: resolves it with [payload],
+ * or rejects it when [payload] is nil. Does nothing for a message already settled. Main thread.
+ */
+- (void)replyOnChannel:(jlong)replyId payload:(NSString *)payload;
+
 @end
 
 /* ── webview_view.m ───────────────────────────────────────────────────── */
@@ -77,6 +83,11 @@ NSString *webview_json_string(NSString *s);
 
 BOOL webview_call_navigate(jlong handle, NSString *url);
 void webview_call_ipc(jlong handle, NSString *message);
+/*
+ * Hands a message of the attested channel to Kotlin. [origin] and [isMainFrame] are WebKit's
+ * account of the sending frame. Returns NO when the message did not get there.
+ */
+BOOL webview_call_channel(jlong handle, jlong replyId, NSString *origin, BOOL isMainFrame, NSString *body);
 void webview_call_js_result(jlong handle, jlong requestId, NSString *json);
 void webview_call_cookies(jlong handle, jlong requestId, NSString *json);
 void webview_call_screenshot(jlong handle, jlong requestId, NSData *png);

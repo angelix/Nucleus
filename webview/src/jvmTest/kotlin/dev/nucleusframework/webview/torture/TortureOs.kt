@@ -29,6 +29,15 @@ internal interface TortureOs {
     /** What the engine hands back when a page sends [s] (scripts, IPC, the JS bridge). */
     fun engineString(s: String): String
 
+    /** Whether HTML loaded with a base URL is a document of that URL's origin (it is opaque otherwise). */
+    val htmlTakesBaseUrlOrigin: Boolean get() = true
+
+    /**
+     * Whether the attested channel hears the frames of a page, reported as frames, or the top
+     * document alone.
+     */
+    val channelHearsFrames: Boolean get() = false
+
     /** Scenarios that only exist on this OS, by name. */
     val scenarios: Map<String, (h: Harness, random: Random, iterations: Int) -> Unit>
 }

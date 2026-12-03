@@ -80,6 +80,51 @@ void webview_with_view(jlong handle, void (^work)(NucleusWebView *view), dispatc
 
 @end
 
+/* ── Attested channel ─────────────────────────────────────────────────── */
+
+@interface NucleusWebView ()
+- (void)channelMessage:(WKScriptMessage *)message replyHandler:(void (^)(id, NSString *))replyHandler;
+@end
+
+/*
+ * The handler behind AttestedMessageChannel. Unlike `ipc`, it answers: WebKit tells it which
+ * frame sent a message (WKScriptMessage.frameInfo) and settles the promise of the document
+ * that sent it, never a later one. It holds the view weakly, as NucleusScriptHandler does.
+ */
+@interface NucleusChannelHandler : NSObject <WKScriptMessageHandlerWithReply>
+@property (nonatomic, weak) NucleusWebView *owner;
+@end
+
+@implementation NucleusChannelHandler
+
+- (void)userContentController:(WKUserContentController *)controller
+      didReceiveScriptMessage:(WKScriptMessage *)message
+                 replyHandler:(void (^)(id, NSString *))replyHandler {
+    (void)controller;
+    @autoreleasepool {
+        NucleusWebView *owner = self.owner;
+        if (owner == nil || owner.webView == nil) {
+            replyHandler(nil, @"WebView released");
+            return;
+        }
+        [owner channelMessage:message replyHandler:replyHandler];
+    }
+}
+
+@end
+
+/* `scheme://host[:port]` as a browser serialises an origin; "null" for anything but http(s). */
+static NSString *originText(WKSecurityOrigin *origin) {
+    NSString *scheme = origin.protocol.lowercaseString;
+    BOOL https = [scheme isEqualToString:@"https"];
+    if (origin.host.length == 0 || !(https || [scheme isEqualToString:@"http"])) return @"null";
+    // WebKit's host of an IPv6 origin already has its brackets.
+    NSString *host = origin.host.lowercaseString;
+    NSInteger port = origin.port;
+    if (port == 0 || port == (https ? 443 : 80)) return [NSString stringWithFormat:@"%@://%@", scheme, host];
+    return [NSString stringWithFormat:@"%@://%@:%ld", scheme, host, (long)port];
+}
+
 /* ── Edit shortcuts ───────────────────────────────────────────────────── */
 
 /*
@@ -136,6 +181,8 @@ static const int64_t kPendingLoadTimeoutNs = 10LL * NSEC_PER_SEC;
     WKNavigation *_pendingNavigation;
     NSURL *_pendingUrl;
     NSUInteger _loadGeneration;
+    /* Attested-channel messages the host has not answered yet, by reply id. Main thread. */
+    NSMutableDictionary<NSNumber *, void (^)(id, NSString *)> *_pendingReplies;
 }
 
 - (instancetype)initWithHandle:(jlong)handle webView:(WKWebView *)webView {
@@ -252,11 +299,48 @@ static const int64_t kPendingLoadTimeoutNs = 10LL * NSEC_PER_SEC;
         [wv removeObserver:self forKeyPath:key context:kKvoContext];
     }
     wv.navigationDelegate = nil;
+    // WebKit raises when a reply handler goes away uncalled: every page still waiting is told.
+    NSArray<void (^)(id, NSString *)> *waiting = _pendingReplies.allValues;
+    _pendingReplies = nil;
+    for (void (^reply)(id, NSString *) in waiting) reply(nil, @"WebView released");
     [wv.configuration.userContentController removeAllScriptMessageHandlers];
     [wv.configuration.userContentController removeAllUserScripts];
     [wv stopLoading];
     // Not removed from its superview here: NativeView does that, then drops the reference
     // nativeGetNsView handed out. Removing it first freed the view the host still pointed at.
+}
+
+/* ── Attested channel ── */
+
+/* Main thread (WebKit). The reply handler is kept until the host answers or the view is released. */
+- (void)channelMessage:(WKScriptMessage *)message replyHandler:(void (^)(id, NSString *))replyHandler {
+    if (![message.body isKindOfClass:[NSString class]]) {
+        replyHandler(nil, @"Unsupported message");
+        return;
+    }
+    // Ids are unique across every view: a reply held for one can never match a message of another.
+    static jlong nextReplyId = 0;
+    jlong replyId = ++nextReplyId;
+    if (_pendingReplies == nil) _pendingReplies = [NSMutableDictionary dictionary];
+    _pendingReplies[@(replyId)] = [replyHandler copy];
+    WKFrameInfo *frame = message.frameInfo;
+    if (!webview_call_channel(_handle, replyId, originText(frame.securityOrigin), frame.isMainFrame, message.body)) {
+        void (^reply)(id, NSString *) = _pendingReplies[@(replyId)];
+        [_pendingReplies removeObjectForKey:@(replyId)];
+        if (reply != nil) reply(nil, @"Host unavailable");
+    }
+}
+
+- (void)replyOnChannel:(jlong)replyId payload:(NSString *)payload {
+    NSNumber *key = @(replyId);
+    void (^reply)(id, NSString *) = _pendingReplies[key];
+    if (reply == nil) return;
+    [_pendingReplies removeObjectForKey:key];
+    if (payload == nil) {
+        reply(nil, @"Reply could not be delivered");
+    } else {
+        reply(payload, nil);
+    }
 }
 
 /* ── WKNavigationDelegate ── */
@@ -383,7 +467,9 @@ JNIEXPORT jlong JNICALL Java_dev_nucleusframework_webview_web_macos_WebKitMacOsB
     jboolean javascriptEnabled,
     jdouble zoomLevel,
     jboolean transparent,
-    jint backgroundArgb) {
+    jint backgroundArgb,
+    jstring channelName,
+    jstring channelShim) {
     (void)clazz;
     if (![NSThread isMainThread]) return 0;
     @autoreleasepool {
@@ -393,6 +479,18 @@ JNIEXPORT jlong JNICALL Java_dev_nucleusframework_webview_web_macos_WebKitMacOsB
 
         WKUserContentController *content = [[WKUserContentController alloc] init];
         [content addUserScript:userScript(kIpcShim, NO)];
+        // The attested channel: its handler answers in the page's world, and its shim, which only
+        // the top frame runs, is in place before the scripts of the host and of the page.
+        NucleusChannelHandler *channelHandler = nil;
+        NSString *channel = webview_ns_string(env, channelName);
+        NSString *shim = webview_ns_string(env, channelShim);
+        if (channel.length > 0 && shim.length > 0) {
+            channelHandler = [[NucleusChannelHandler alloc] init];
+            [content addScriptMessageHandlerWithReply:channelHandler
+                                         contentWorld:[WKContentWorld pageWorld]
+                                                 name:channel];
+            [content addUserScript:userScript(shim, YES)];
+        }
         NSString *bridge = webview_ns_string(env, jsBridgeScript);
         if (bridge.length > 0) [content addUserScript:userScript(bridge, NO)];
         NSString *init = webview_ns_string(env, initScript);
@@ -431,6 +529,7 @@ JNIEXPORT jlong JNICALL Java_dev_nucleusframework_webview_web_macos_WebKitMacOsB
 
         NucleusWebView *view = [[NucleusWebView alloc] initWithHandle:handle webView:webView];
         handler.owner = view;
+        channelHandler.owner = view;
         webView.navigationDelegate = view;
 
         os_unfair_lock_lock(&g_views_lock);
@@ -470,6 +569,22 @@ JNIEXPORT void JNICALL Java_dev_nucleusframework_webview_web_macos_WebKitMacOsBr
         webview_on_main(^{
             CFRelease((CFTypeRef)(uintptr_t)nsView);
         });
+    }
+}
+
+/* Any thread. Answers the attested-channel message [replyId] of [handle]; a null [payload] rejects it. */
+JNIEXPORT void JNICALL Java_dev_nucleusframework_webview_web_macos_WebKitMacOsBridge_nativeChannelReply(
+    JNIEnv *env,
+    jclass clazz,
+    jlong handle,
+    jlong replyId,
+    jstring payload) {
+    (void)clazz;
+    @autoreleasepool {
+        NSString *text = webview_ns_string(env, payload);
+        webview_with_view(handle, ^(NucleusWebView *view) {
+            [view replyOnChannel:replyId payload:text];
+        }, NULL);
     }
 }
 

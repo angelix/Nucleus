@@ -73,6 +73,7 @@ private fun desktopJsBridgeScript(jsBridgeName: String?): String? {
 public actual fun defaultWebViewFactory(param: WebViewFactoryParam): NativeWebView {
     val settings = param.state.webSettings
     val desktop = settings.desktopWebSettings
+    desktop.messageChannel?.requireDistinctFromJsBridge(param.jsBridgeName)
     val bridgeScript = desktopJsBridgeScript(param.jsBridgeName)
     val background =
         if (desktop.transparent) {
@@ -113,6 +114,7 @@ public actual fun defaultWebViewFactory(param: WebViewFactoryParam): NativeWebVi
                 zoomLevel = settings.zoomLevel,
                 transparent = desktop.transparent,
                 backgroundColor = background,
+                messageChannel = desktop.messageChannel,
             )
         if (view.isCreated) return view
         KLogger.e(tag = "WebView") { "WKWebView could not be created; the WebView stays empty" }
