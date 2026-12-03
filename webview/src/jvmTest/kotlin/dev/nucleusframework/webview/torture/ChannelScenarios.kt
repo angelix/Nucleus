@@ -1,8 +1,10 @@
 package dev.nucleusframework.webview.torture
 
+import com.sun.net.httpserver.HttpServer
 import dev.nucleusframework.webview.web.AttestedMessage
 import dev.nucleusframework.webview.web.AttestedMessageChannel
 import dev.nucleusframework.webview.web.WebContent
+import java.net.InetSocketAddress
 import java.net.URLEncoder
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -17,6 +19,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 private const val CHANNEL = "tortureChan"
 private const val MAIN = "https://main.torture.test/"
 private const val MARKER = "(document.getElementById('marker')||{}).textContent||''"
+private const val HTTP_OK = 200
 
 private class Request(
     val message: AttestedMessage,
@@ -123,6 +126,29 @@ internal fun channelRoundTrip(h: Harness) {
         val expected = if (h.os.htmlTakesBaseUrlOrigin) serialised else "null"
         check(message?.origin == expected, "base URL $baseUrl is attested as $expected (${message?.origin})")
         check(message?.isMainFrame == true, "base URL $baseUrl: the main frame is attested")
+    }
+
+    // A page reached by a real navigation: every engine gives it the origin it was served from.
+    val served =
+        document("served", "window.$CHANNEL.postMessage('served').then(function (r) { window.__reply = r; });")
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext("/") { exchange ->
+        val bytes = served.toByteArray()
+        exchange.responseHeaders.add("Content-Type", "text/html; charset=utf-8")
+        exchange.sendResponseHeaders(HTTP_OK, bytes.size.toLong())
+        exchange.responseBody.use { it.write(bytes) }
+    }
+    server.start()
+    try {
+        val origin = "http://127.0.0.1:${server.address.port}"
+        onMain { slot.state.webView!!.loadUrl("$origin/") }
+        check(waitFor(15_000) { h.jsString(slot, MARKER) == "served" }, "the served page loaded")
+        check(waitFor(10_000) { h.jsString(slot, "window.__reply||''") == "pong:served" }, "it was answered")
+        val message = requests.map { it.message }.firstOrNull { it.body == "served" }
+        check(message?.origin == origin, "a page served from $origin is attested as that (${message?.origin})")
+        check(message?.isMainFrame == true, "and as the main frame")
+    } finally {
+        server.stop(0)
     }
     answers.interrupt()
 }

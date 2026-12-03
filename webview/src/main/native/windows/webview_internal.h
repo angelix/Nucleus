@@ -36,6 +36,8 @@ struct CreateOptions {
     std::wstring dataDirectory;
     std::wstring initScript;
     std::wstring jsBridgeScript;
+    /* The page's side of the attested channel; empty without one. */
+    std::wstring channelShim;
     bool incognito = false;
     bool enableDevtools = false;
     bool javascriptEnabled = true;
@@ -90,6 +92,11 @@ struct WebView {
     EventRegistrationToken cursorChanged{};
     EventRegistrationToken webMessage{};
     EventRegistrationToken resourceRequested{};
+    EventRegistrationToken contentLoading{};
+
+    /* Counts top-level documents (UI thread): what the attested channel runs for an earlier one
+     * is dropped. */
+    jlong documentGeneration = 0;
 
     /* Pages too large for a data: URL, served from memory by URL (UI thread only). The
      * last few stay so back/forward can reload them. */
@@ -118,6 +125,9 @@ void webview_trace(const char *fmt, ...);
 JNIEnv *webview_env(void);
 void webview_on_js_result(jlong handle, jlong requestId, const wchar_t *json);
 void webview_on_ipc(jlong handle, const wchar_t *message);
+/* A web message of a view with an attested channel: with the URL of the document that posted
+ * it and the top-level document generation it arrived in. */
+void webview_on_sourced_message(jlong handle, jlong generation, const wchar_t *source, const wchar_t *message);
 bool webview_on_navigate(jlong handle, const std::wstring &url);
 void webview_on_cookies(jlong handle, jlong requestId, const std::wstring *json);
 void webview_on_screenshot(jlong handle, jlong requestId, const std::vector<BYTE> *png);

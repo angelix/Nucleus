@@ -39,6 +39,9 @@ internal object WindowsTortureOs : TortureOs {
     // Chromium serializes strings through UTF-8: a lone surrogate comes back as U+FFFD.
     override fun engineString(s: String): String = wellFormed(s)
 
+    // loadHtml navigates to a data: URL, which has no origin and takes none from a base URL.
+    override val htmlTakesBaseUrlOrigin: Boolean = false
+
     override val scenarios: Map<String, (Harness, kotlin.random.Random, Int) -> Unit> =
         mapOf(
             "subclass" to { h, _, _ -> subclass(h) },

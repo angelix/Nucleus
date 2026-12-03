@@ -3,6 +3,8 @@ package dev.nucleusframework.webview.web.windows
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import dev.nucleusframework.core.runtime.NucleusApp
+import dev.nucleusframework.webview.web.AttestedChannelScripts
+import dev.nucleusframework.webview.web.AttestedMessageChannel
 import dev.nucleusframework.webview.web.NativeWebView
 import dev.nucleusframework.webview.web.WebViewError
 import dev.nucleusframework.window.tao.NucleusPlatformView
@@ -33,6 +35,7 @@ internal class WindowsWebView2NativeWebView(
     zoomLevel: Double = 1.0,
     transparent: Boolean = false,
     backgroundColor: Color = Color.White,
+    messageChannel: AttestedMessageChannel? = null,
 ) : NativeWebView() {
     private val handle: Long =
         if (!WebView2WindowsBridge.isLoaded || parentHwnd == 0L) {
@@ -50,8 +53,14 @@ internal class WindowsWebView2NativeWebView(
                 zoomLevel = zoomLevel,
                 transparent = transparent,
                 backgroundArgb = backgroundColor.toArgb(),
+                channelShim = messageChannel?.let { AttestedChannelScripts.windowsShim(it.name) },
             )
         }
+
+    init {
+        // No page exists yet, so no message can arrive before the channel is known.
+        if (handle != 0L && messageChannel != null) WebView2WindowsBridge.registerChannel(handle, messageChannel)
+    }
 
     @Volatile private var released = false
 

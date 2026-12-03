@@ -2,11 +2,18 @@ package dev.nucleusframework.webview.web.windows
 
 import dev.nucleusframework.core.runtime.NativeLibraryLoader
 import dev.nucleusframework.webview.util.KLogger
+import dev.nucleusframework.webview.web.AttestedChannelScripts
+import dev.nucleusframework.webview.web.AttestedMessage
+import dev.nucleusframework.webview.web.AttestedMessageChannel
 import dev.nucleusframework.webview.web.IpcInbox
+import dev.nucleusframework.webview.web.WindowsChannelSession
+import dev.nucleusframework.webview.web.WindowsMessage
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
+import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -18,6 +25,11 @@ import java.util.concurrent.atomic.AtomicLong
  */
 @Suppress("TooManyFunctions") // One entry per JNI function and callback: the native side defines the surface.
 internal object WebView2WindowsBridge {
+    private const val KEY_BYTES = 16
+    private const val BYTE_MASK = 0xFF
+    private const val BYTE_SPAN = 0x100
+    private const val HEX = 16
+
     val isLoaded: Boolean =
         NativeLibraryLoader.load(
             "nucleus_webview",
@@ -35,6 +47,9 @@ internal object WebView2WindowsBridge {
     private val navigateListeners = ConcurrentHashMap<Long, CopyOnWriteArrayList<(String) -> Boolean>>()
     private val ipcInbox = IpcInbox()
     private val failed = ConcurrentHashMap<Long, Int>()
+    private val channels = ConcurrentHashMap<Long, AttestedMessageChannel>()
+    private val sessions = ConcurrentHashMap<Long, WindowsChannelSession>()
+    private val random = SecureRandom()
 
     /** Registers a waiter and returns its request id; [complete] runs once, with null on failure. */
     fun <T> request(
@@ -75,6 +90,21 @@ internal object WebView2WindowsBridge {
         navigateListeners[handle]?.remove(listener)
     }
 
+    /** Messages of the attested channel of [handle] go to [channel] from now on. */
+    fun registerChannel(
+        handle: Long,
+        channel: AttestedMessageChannel,
+    ) {
+        channels[handle] = channel
+        sessions[handle] = WindowsChannelSession(newKey = ::newKey)
+    }
+
+    /** A key no page can guess: 128 random bits, in hex. */
+    private fun newKey(): String {
+        val bytes = ByteArray(KEY_BYTES).also(random::nextBytes)
+        return bytes.joinToString("") { ((it.toInt() and BYTE_MASK) + BYTE_SPAN).toString(HEX).substring(1) }
+    }
+
     fun drainIpcMessages(handle: Long): List<String> = ipcInbox.drain(handle)
 
     /** Forgets [handle] and answers every request still waiting on it. */
@@ -82,6 +112,8 @@ internal object WebView2WindowsBridge {
         navigateListeners.remove(handle)
         ipcInbox.close(handle)
         failed.remove(handle)
+        channels.remove(handle)
+        sessions.remove(handle)
         pending.entries
             .filter { it.value.handle == handle }
             .forEach { answer(it.key, null) }
@@ -103,15 +135,88 @@ internal object WebView2WindowsBridge {
         }
     }
 
+    /** What the page posted, from WebView2's JSON form of it: the string itself for a string literal. */
+    private fun posted(json: String): String {
+        val element = runCatching { Json.parseToJsonElement(json) }.getOrNull()
+        return (element as? JsonPrimitive)?.takeIf { it.isString }?.content ?: json
+    }
+
     /** [json] is the message as WebView2's JSON: a string literal for what `window.ipc` posts. */
     @JvmStatic
     fun nativeOnIpcMessage(
         handle: Long,
         json: String,
     ) {
-        val element = runCatching { Json.parseToJsonElement(json) }.getOrNull()
-        val message = (element as? JsonPrimitive)?.takeIf { it.isString }?.content ?: json
-        ipcInbox.offer(handle, message)
+        ipcInbox.offer(handle, posted(json))
+    }
+
+    /**
+     * A message of a view with an attested channel ([json] as for [nativeOnIpcMessage]), with the
+     * URL of the document that posted it ([source]) and the top-level document generation it arrived
+     * in. What is not the channel's (the library's own `window.ipc` and JS bridge traffic) goes to
+     * the ipc queue.
+     *
+     * A hello is answered with a key that only the top-level document receives; a request reaches
+     * the channel only when it returns that key (see [WindowsChannelSession]).
+     */
+    @JvmStatic
+    fun nativeOnSourcedMessage(
+        handle: Long,
+        generation: Long,
+        source: String,
+        json: String,
+    ) {
+        val raw = posted(json)
+        val channel = channels[handle]
+        val session = sessions[handle]
+        val message = channel?.let { AttestedChannelScripts.parseWindowsMessage(raw, it.name) }
+        if (channel == null || session == null || message == null) {
+            ipcInbox.offer(handle, raw)
+            return
+        }
+        when (message) {
+            WindowsMessage.Malformed -> Unit
+            is WindowsMessage.Hello -> {
+                val key = session.hello(generation, message.document, message.origin, source) ?: return
+                val script = AttestedChannelScripts.windowsKeyScript(channel.name, message.document, key)
+                nativeExecuteIfGeneration(handle, generation, script)
+            }
+            is WindowsMessage.Request -> {
+                val origin = session.authenticate(message.document, message.key, source) ?: return
+                deliver(handle, generation, channel, message, origin, source)
+            }
+        }
+    }
+
+    /** Hands an authenticated request to the host; its reply runs only in the document that asked. */
+    @Suppress("LongParameterList") // What identifies one request: the view, its document and the message.
+    private fun deliver(
+        handle: Long,
+        generation: Long,
+        channel: AttestedMessageChannel,
+        request: WindowsMessage.Request,
+        origin: String,
+        source: String,
+    ) {
+        // The reply script compares location.origin, which follows the URL even when the document's
+        // own origin is opaque.
+        val urlOrigin = AttestedChannelScripts.originOf(source)
+        val replied = AtomicBoolean(false)
+        runCatching {
+            channel.onMessage(AttestedMessage(body = request.body, origin = origin, isMainFrame = true)) { payload ->
+                if (replied.compareAndSet(false, true)) {
+                    val script =
+                        AttestedChannelScripts.windowsReplyScript(
+                            channel.name,
+                            urlOrigin,
+                            request.document,
+                            request.id,
+                            payload,
+                        )
+                    nativeExecuteIfGeneration(handle, generation, script)
+                }
+            }
+        }.onFailure { KLogger.e(it, tag = "WebView2") { "channel \"${channel.name}\" onMessage threw" } }
     }
 
     // `handle` is part of the JNI signature; the request id identifies the waiter.
@@ -171,9 +276,20 @@ internal object WebView2WindowsBridge {
         zoomLevel: Double,
         transparent: Boolean,
         backgroundArgb: Int,
+        channelShim: String?,
     ): Long
 
     @JvmStatic external fun nativeRelease(handle: Long)
+
+    /**
+     * Runs [script] (a key or a reply of the attested channel) only while the top-level document of
+     * [generation] is still the current one. Any thread.
+     */
+    @JvmStatic external fun nativeExecuteIfGeneration(
+        handle: Long,
+        generation: Long,
+        script: String,
+    )
 
     @JvmStatic external fun nativeLoadUrl(
         handle: Long,

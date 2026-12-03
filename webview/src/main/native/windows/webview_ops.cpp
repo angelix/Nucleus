@@ -282,6 +282,18 @@ JNIEXPORT void JNICALL Java_dev_nucleusframework_webview_web_windows_WebView2Win
         [handle, requestId]() { webview_on_js_result(handle, requestId, nullptr); });
 }
 
+/*
+ * Runs [script] (a key or a reply of the attested channel) only while the top-level document it
+ * is meant for is still the current one. Any thread.
+ */
+JNIEXPORT void JNICALL Java_dev_nucleusframework_webview_web_windows_WebView2WindowsBridge_nativeExecuteIfGeneration(
+    JNIEnv *env, jclass, jlong handle, jlong generation, jstring script) {
+    std::wstring w = webview_jstring(env, script);
+    webview_post(handle, [w, generation](WebView *v) {
+        if (v->documentGeneration == generation) v->webview->ExecuteScript(w.c_str(), nullptr);
+    });
+}
+
 /* ── Cookies ─────────────────────────────────────────────────────────── */
 
 JNIEXPORT void JNICALL Java_dev_nucleusframework_webview_web_windows_WebView2WindowsBridge_nativeGetCookies(

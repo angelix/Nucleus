@@ -269,13 +269,33 @@ static void hookEvents(WebView *v) {
                 return S_OK;
             }).Get(),
         &v->cursorChanged);
+    /* A new top-level document, before any of its scripts (the channel's shim included) runs. */
+    v->webview->add_ContentLoading(
+        Callback<ICoreWebView2ContentLoadingEventHandler>(
+            [h](ICoreWebView2 *, ICoreWebView2ContentLoadingEventArgs *) -> HRESULT {
+                if (WebView *w = webview_lookup(h)) w->documentGeneration++;
+                return S_OK;
+            }).Get(),
+        &v->contentLoading);
     v->webview->add_WebMessageReceived(
         Callback<ICoreWebView2WebMessageReceivedEventHandler>(
             [h](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *args) -> HRESULT {
                 /* Always the JSON form: TryGetWebMessageAsString hands back a NUL-terminated
                  * LPWSTR, so a message cut at its first U+0000. Kotlin decodes the literal. */
                 LPWSTR json = nullptr;
-                if (SUCCEEDED(args->get_WebMessageAsJson(&json)) && json) webview_on_ipc(h, json);
+                if (SUCCEEDED(args->get_WebMessageAsJson(&json)) && json) {
+                    WebView *w = webview_lookup(h);
+                    if (w && !w->options.channelShim.empty()) {
+                        /* The attested channel shares chrome.webview with window.ipc: Kotlin tells
+                         * its traffic apart, and needs the URL of the document that posted it. */
+                        LPWSTR source = nullptr;
+                        if (FAILED(args->get_Source(&source))) source = nullptr;
+                        webview_on_sourced_message(h, w->documentGeneration, source, json);
+                        if (source) CoTaskMemFree(source);
+                    } else {
+                        webview_on_ipc(h, json);
+                    }
+                }
                 if (json) CoTaskMemFree(json);
                 return S_OK;
             }).Get(),
@@ -320,6 +340,7 @@ static void unhookEvents(WebView *v) {
         v->webview->remove_HistoryChanged(v->historyChanged);
         v->webview->remove_DocumentTitleChanged(v->titleChanged);
         v->webview->remove_WebMessageReceived(v->webMessage);
+        v->webview->remove_ContentLoading(v->contentLoading);
         v->webview->remove_WebResourceRequested(v->resourceRequested);
     }
     if (v->compController) v->compController->remove_CursorChanged(v->cursorChanged);
@@ -386,6 +407,8 @@ static void finishCreate(WebView *v, ICoreWebView2CompositionController *cc) {
     }
 
     v->webview->AddScriptToExecuteOnDocumentCreated(kIpcShim, nullptr);
+    /* The attested channel's page side: before the scripts of the host and of the page. */
+    if (!o.channelShim.empty()) v->webview->AddScriptToExecuteOnDocumentCreated(o.channelShim.c_str(), nullptr);
     if (!o.jsBridgeScript.empty()) v->webview->AddScriptToExecuteOnDocumentCreated(o.jsBridgeScript.c_str(), nullptr);
     if (!o.transparent) v->webview->AddScriptToExecuteOnDocumentCreated(kOpaqueBackground, nullptr);
     if (!o.initScript.empty()) v->webview->AddScriptToExecuteOnDocumentCreated(o.initScript.c_str(), nullptr);
@@ -525,7 +548,7 @@ extern "C" {
 JNIEXPORT jlong JNICALL Java_dev_nucleusframework_webview_web_windows_WebView2WindowsBridge_nativeCreate(
     JNIEnv *env, jclass, jlong parentHwnd, jstring userAgent, jstring dataDirectory, jstring initScript,
     jstring jsBridgeScript, jboolean incognito, jboolean enableDevtools, jboolean javascriptEnabled,
-    jdouble zoomLevel, jboolean transparent, jint backgroundArgb) {
+    jdouble zoomLevel, jboolean transparent, jint backgroundArgb, jstring channelShim) {
     HWND parent = reinterpret_cast<HWND>(static_cast<uintptr_t>(parentHwnd));
     if (!parent || !IsWindow(parent)) return 0;
     if (GetWindowThreadProcessId(parent, nullptr) != GetCurrentThreadId()) return 0;
@@ -539,6 +562,7 @@ JNIEXPORT jlong JNICALL Java_dev_nucleusframework_webview_web_windows_WebView2Wi
     o.dataDirectory = webview_jstring(env, dataDirectory);
     o.initScript = webview_jstring(env, initScript);
     o.jsBridgeScript = webview_jstring(env, jsBridgeScript);
+    o.channelShim = webview_jstring(env, channelShim);
     if (incognito == JNI_TRUE) o.dataDirectory.clear();
     o.incognito = incognito == JNI_TRUE;
     o.enableDevtools = enableDevtools == JNI_TRUE;

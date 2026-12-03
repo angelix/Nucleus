@@ -30,6 +30,7 @@ void webview_trace(const char *fmt, ...) {
 static jclass g_bridge = nullptr;
 static jmethodID g_onNavigate = nullptr;
 static jmethodID g_onIpc = nullptr;
+static jmethodID g_onSourced = nullptr;
 static jmethodID g_onJsResult = nullptr;
 static jmethodID g_onCookies = nullptr;
 static jmethodID g_onScreenshot = nullptr;
@@ -50,6 +51,8 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *) {
     env->DeleteLocalRef(local);
     g_onNavigate = env->GetStaticMethodID(g_bridge, "nativeOnNavigate", "(JLjava/lang/String;)Z");
     g_onIpc = env->GetStaticMethodID(g_bridge, "nativeOnIpcMessage", "(JLjava/lang/String;)V");
+    g_onSourced = env->GetStaticMethodID(g_bridge, "nativeOnSourcedMessage",
+                                         "(JJLjava/lang/String;Ljava/lang/String;)V");
     g_onJsResult = env->GetStaticMethodID(g_bridge, "nativeOnJsResult", "(JJLjava/lang/String;)V");
     g_onCookies = env->GetStaticMethodID(g_bridge, "nativeOnCookiesResult", "(JJLjava/lang/String;)V");
     g_onScreenshot = env->GetStaticMethodID(g_bridge, "nativeOnScreenshotResult", "(JJ[B)V");
@@ -102,6 +105,17 @@ void webview_on_ipc(jlong handle, const wchar_t *message) {
     jstring j = newStringOrNull(env, message);
     env->CallStaticVoidMethod(g_bridge, g_onIpc, handle, j);
     if (j) env->DeleteLocalRef(j);
+    nucleus_jni_clear_exception(env);
+}
+
+void webview_on_sourced_message(jlong handle, jlong generation, const wchar_t *source, const wchar_t *message) {
+    JNIEnv *env = webview_env();
+    if (!env || !g_onSourced || !message) return;
+    jstring jsource = newStringOrNull(env, source ? source : L"");
+    jstring jmessage = newStringOrNull(env, message);
+    if (jsource && jmessage) env->CallStaticVoidMethod(g_bridge, g_onSourced, handle, generation, jsource, jmessage);
+    if (jsource) env->DeleteLocalRef(jsource);
+    if (jmessage) env->DeleteLocalRef(jmessage);
     nucleus_jni_clear_exception(env);
 }
 

@@ -139,6 +139,7 @@ public actual fun defaultWebViewFactory(param: WebViewFactoryParam): NativeWebVi
                 zoomLevel = settings.zoomLevel,
                 transparent = desktop.transparent,
                 backgroundColor = background,
+                messageChannel = desktop.messageChannel,
             )
         // A WebView that cannot be made degrades to an empty one: throwing here, inside
         // composition, used to take the whole application down.
