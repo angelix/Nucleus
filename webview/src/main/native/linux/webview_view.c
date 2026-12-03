@@ -19,6 +19,8 @@ static void view_free(NucleusWebView *view) {
     g_clear_pointer(&view->cached_title, g_free);
     g_mutex_unlock(&view->lock);
     g_mutex_clear(&view->lock);
+    g_free(view->channel_name);
+    g_free(view->channel_world);
     g_free(view);
 }
 
@@ -380,6 +382,86 @@ static void on_script_message(WebKitUserContentManager *manager, WebKitJavascrip
     g_free(json);
 }
 
+/* ── Attested channel ─────────────────────────────────────────────────── */
+
+/* The with-reply handlers of WebKitGTK 2.40; without them there is no channel. */
+#if WEBKIT_CHECK_VERSION(2, 40, 0)
+#define NUCLEUS_ATTESTED_CHANNEL 1
+#endif
+
+#ifdef NUCLEUS_ATTESTED_CHANNEL
+
+/*
+ * Settles the page promise waiting on [reply_id]: resolved with [text], or rejected with [error]
+ * when [text] is NULL. Does nothing for an id already settled. GTK thread.
+ */
+static void channel_settle(NucleusWebView *view, gint64 reply_id, const gchar *text, const gchar *error) {
+    gpointer stored_key = NULL;
+    gpointer stored_reply = NULL;
+    if (view->pending_replies == NULL ||
+        !g_hash_table_steal_extended(view->pending_replies, &reply_id, &stored_key, &stored_reply)) {
+        return;
+    }
+    g_free(stored_key);
+    WebKitScriptMessageReply *reply = stored_reply;
+    if (text == NULL) {
+        webkit_script_message_reply_return_error_message(reply, error);
+    } else {
+        JSCValue *value = jsc_value_new_string(view->reply_context, text);
+        webkit_script_message_reply_return_value(reply, value);
+        g_object_unref(value);
+    }
+    webkit_script_message_reply_unref(reply);
+}
+
+/*
+ * A message on the attested channel. WebKitGTK says nothing about who sent a script message, so
+ * this handler is registered in a script world of its own: only the relay script there can call
+ * it, and [value] is the relay's envelope (the origin of the document it runs in, whether that
+ * is the top window, and the page's body), which the Kotlin side decodes. The reply is kept
+ * until the host answers; WebKit settles the relay's promise with it, in the document that sent
+ * the message and no other.
+ */
+static gboolean on_channel_message(WebKitUserContentManager *manager, JSCValue *value, WebKitScriptMessageReply *reply,
+                                   NucleusWebView *view) {
+    (void)manager;
+    if (view->web_view == NULL || view->pending_replies == NULL || value == NULL || !jsc_value_is_string(value)) {
+        webkit_script_message_reply_return_error_message(reply, "Unsupported message");
+        return TRUE;
+    }
+    // Ids are unique across every view: a reply held for one can never match a message of another.
+    static gint64 next_reply_id = 0;
+    gint64 reply_id = ++next_reply_id;
+    gint64 *key = g_new(gint64, 1);
+    *key = reply_id;
+    g_hash_table_insert(view->pending_replies, key, webkit_script_message_reply_ref(reply));
+    gchar *envelope = jsc_value_to_string(value);
+    // The host may answer, or release this view, before the call returns.
+    g_atomic_int_inc(&view->ref_count);
+    if (!webview_call_channel(view->handle, reply_id, envelope)) {
+        channel_settle(view, reply_id, NULL, "Host unavailable");
+    }
+    webview_unref(view);
+    g_free(envelope);
+    return TRUE;
+}
+
+/* GTK thread. Every page still waiting is told; destroying the table drops the reply objects. */
+static void channel_release(NucleusWebView *view) {
+    if (view->pending_replies != NULL) {
+        GHashTableIter iter;
+        gpointer reply = NULL;
+        g_hash_table_iter_init(&iter, view->pending_replies);
+        while (g_hash_table_iter_next(&iter, NULL, &reply)) {
+            webkit_script_message_reply_return_error_message(reply, "WebView released");
+        }
+        g_clear_pointer(&view->pending_replies, g_hash_table_destroy);
+    }
+    g_clear_object(&view->reply_context);
+}
+
+#endif /* NUCLEUS_ATTESTED_CHANNEL */
+
 /*
  * Undo / redo keys. WebKitGTK takes its key bindings from GtkTextView, which has none for undo
  * in GTK 3: browsers bind Ctrl+Z themselves, as an application action. This runs after WebKit:
@@ -462,7 +544,8 @@ static void add_script(WebKitUserContentManager *content, const gchar *source, W
 JNIEXPORT jlong JNICALL BRIDGE(nativeCreate)(JNIEnv *env, jclass clazz, jstring user_agent, jstring data_directory,
                                             jstring cache_directory, jstring init_script, jstring js_bridge_script,
                                             jboolean incognito, jboolean enable_devtools, jboolean javascript_enabled,
-                                            jdouble zoom_level, jint background_argb) {
+                                            jdouble zoom_level, jint background_argb, jstring channel_name,
+                                            jstring channel_world, jstring channel_relay, jstring channel_shim) {
     (void)clazz;
     if (g_gtk_thread == NULL) {
         g_gtk_thread = g_thread_self();
@@ -478,6 +561,33 @@ JNIEXPORT jlong JNICALL BRIDGE(nativeCreate)(JNIEnv *env, jclass clazz, jstring 
 
     WebKitUserContentManager *content = webkit_user_content_manager_new();
     add_script(content, IPC_SHIM, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES);
+
+    // The attested channel's two scripts, both for the top frame only: the relay in the channel's
+    // own script world, where its handler is registered below, and the page's side, which is in
+    // place before the scripts of the host and of the page.
+    gchar *channel = webview_utf8(env, channel_name, FALSE);
+    gchar *world = webview_utf8(env, channel_world, FALSE);
+    gboolean has_channel = FALSE;
+#ifdef NUCLEUS_ATTESTED_CHANNEL
+    gchar *relay = webview_utf8(env, channel_relay, TRUE);
+    gchar *shim = webview_utf8(env, channel_shim, TRUE);
+    if (channel != NULL && channel[0] != '\0' && world != NULL && world[0] != '\0' && relay != NULL && shim != NULL) {
+        WebKitUserScript *relay_script =
+            webkit_user_script_new_for_world(relay, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+                                             WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, world, NULL, NULL);
+        webkit_user_content_manager_add_script(content, relay_script);
+        webkit_user_script_unref(relay_script);
+        add_script(content, shim, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME);
+        has_channel = TRUE;
+    }
+    g_free(relay);
+    g_free(shim);
+#else
+    (void)channel_relay;
+    (void)channel_shim;
+    if (channel != NULL) g_warning("nucleus webview: the attested channel needs WebKitGTK 2.40 or later");
+#endif
+
     gchar *bridge = webview_utf8(env, js_bridge_script, TRUE);
     add_script(content, bridge, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES);
     g_free(bridge);
@@ -500,6 +610,8 @@ JNIEXPORT jlong JNICALL BRIDGE(nativeCreate)(JNIEnv *env, jclass clazz, jstring 
     if (wv == NULL) {
         g_object_unref(content);
         context_release(ctx);
+        g_free(channel);
+        g_free(world);
         return 0;
     }
     // Ours until teardown; NativeView gets a reference of its own (nativeRetainWidget).
@@ -531,6 +643,24 @@ JNIEXPORT jlong JNICALL BRIDGE(nativeCreate)(JNIEnv *env, jclass clazz, jstring 
     // Connected before the handler is registered, so the first postMessage is not missed.
     g_signal_connect(content, "script-message-received::ipc", G_CALLBACK(on_script_message), view);
     webkit_user_content_manager_register_script_message_handler(content, "ipc");
+#ifdef NUCLEUS_ATTESTED_CHANNEL
+    if (has_channel) {
+        view->pending_replies = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free,
+                                                      (GDestroyNotify)webkit_script_message_reply_unref);
+        view->reply_context = jsc_context_new();
+        view->channel_name = g_steal_pointer(&channel);
+        view->channel_world = g_steal_pointer(&world);
+        gchar *signal = g_strdup_printf("script-message-with-reply-received::%s", view->channel_name);
+        g_signal_connect(content, signal, G_CALLBACK(on_channel_message), view);
+        g_free(signal);
+        webkit_user_content_manager_register_script_message_handler_with_reply(content, view->channel_name,
+                                                                               view->channel_world);
+    }
+#else
+    (void)has_channel;
+#endif
+    g_free(channel);
+    g_free(world);
     g_signal_connect(wv, "decide-policy", G_CALLBACK(on_decide_policy), view);
     g_signal_connect(wv, "load-changed", G_CALLBACK(on_load_changed), view);
     g_signal_connect(wv, "load-failed", G_CALLBACK(on_load_failed), view);
@@ -566,9 +696,16 @@ static void teardown(NucleusWebView *view) {
     g_mutex_unlock(&view->lock);
     g_signal_handlers_disconnect_by_data(webkit_web_view_get_back_forward_list(wv), view);
     g_signal_handlers_disconnect_by_data(wv, view);
+#ifdef NUCLEUS_ATTESTED_CHANNEL
+    channel_release(view);
+#endif
     if (view->content != NULL) {
         g_signal_handlers_disconnect_by_data(view->content, view);
         webkit_user_content_manager_unregister_script_message_handler(view->content, "ipc");
+        if (view->channel_name != NULL) {
+            webkit_user_content_manager_unregister_script_message_handler_in_world(view->content, view->channel_name,
+                                                                                   view->channel_world);
+        }
         webkit_user_content_manager_remove_all_scripts(view->content);
         g_clear_object(&view->content);
     }
@@ -599,6 +736,40 @@ JNIEXPORT void JNICALL BRIDGE(nativeRelease)(JNIEnv *env, jclass clazz, jlong ha
     } else {
         post_to_gtk(teardown_source, view, teardown_done);
     }
+}
+
+typedef struct {
+    gint64 reply_id;
+    gchar *text; /* NULL rejects the page's promise */
+} ChannelReply;
+
+static void channel_reply_free(gpointer data) {
+    ChannelReply *r = data;
+    g_free(r->text);
+    g_free(r);
+}
+
+static void work_channel_reply(NucleusWebView *view, gpointer data) {
+#ifdef NUCLEUS_ATTESTED_CHANNEL
+    ChannelReply *r = data;
+    channel_settle(view, r->reply_id, r->text, "Message could not be delivered");
+#else
+    (void)view;
+    (void)data;
+#endif
+}
+
+/*
+ * Any thread. Answers the attested-channel message [reply_id] of [handle]: a NULL [payload]
+ * rejects the page's promise. An id already answered, or of a released view, is ignored.
+ */
+JNIEXPORT void JNICALL BRIDGE(nativeChannelReply)(JNIEnv *env, jclass clazz, jlong handle, jlong reply_id,
+                                                  jstring payload) {
+    (void)clazz;
+    ChannelReply *r = g_new0(ChannelReply, 1);
+    r->reply_id = (gint64)reply_id;
+    r->text = webview_utf8(env, payload, FALSE);
+    webview_with_view(handle, work_channel_reply, NULL, r, channel_reply_free);
 }
 
 /*

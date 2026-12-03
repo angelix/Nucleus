@@ -3,6 +3,8 @@ package dev.nucleusframework.webview.web.linux
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import dev.nucleusframework.core.runtime.NucleusApp
+import dev.nucleusframework.webview.web.AttestedChannelScripts
+import dev.nucleusframework.webview.web.AttestedMessageChannel
 import dev.nucleusframework.webview.web.NativeWebView
 import dev.nucleusframework.webview.web.WebViewError
 import dev.nucleusframework.window.tao.NucleusPlatformView
@@ -31,6 +33,7 @@ internal class LinuxWebKitNativeWebView(
     zoomLevel: Double = 1.0,
     transparent: Boolean = false,
     backgroundColor: Color = Color.White,
+    messageChannel: AttestedMessageChannel? = null,
 ) : NativeWebView() {
     private val handle: Long =
         if (!WebKitLinuxBridge.isLoaded) {
@@ -48,8 +51,17 @@ internal class LinuxWebKitNativeWebView(
                 javascriptEnabled = javascriptEnabled,
                 zoomLevel = zoomLevel,
                 backgroundArgb = (if (transparent) backgroundColor else backgroundColor.copy(alpha = 1f)).toArgb(),
+                channelName = messageChannel?.name,
+                channelWorld = messageChannel?.let { AttestedChannelScripts.LINUX_WORLD },
+                channelRelay = messageChannel?.let { AttestedChannelScripts.linuxRelay(it.name) },
+                channelShim = messageChannel?.let { AttestedChannelScripts.linuxShim(it.name) },
             )
         }
+
+    init {
+        // No page exists yet, so no message can arrive before the channel is known.
+        if (handle != 0L && messageChannel != null) WebKitLinuxBridge.registerChannel(handle, messageChannel)
+    }
 
     @Volatile private var released = false
 

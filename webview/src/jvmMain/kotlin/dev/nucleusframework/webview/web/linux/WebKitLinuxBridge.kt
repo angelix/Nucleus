@@ -2,6 +2,9 @@ package dev.nucleusframework.webview.web.linux
 
 import dev.nucleusframework.core.runtime.NativeLibraryLoader
 import dev.nucleusframework.webview.util.KLogger
+import dev.nucleusframework.webview.web.AttestedChannelScripts
+import dev.nucleusframework.webview.web.AttestedMessage
+import dev.nucleusframework.webview.web.AttestedMessageChannel
 import dev.nucleusframework.webview.web.IpcInbox
 import dev.nucleusframework.webview.web.WebViewError
 import kotlinx.serialization.json.Json
@@ -9,6 +12,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -33,6 +37,7 @@ internal object WebKitLinuxBridge {
     private val navigateListeners = ConcurrentHashMap<Long, CopyOnWriteArrayList<(String) -> Boolean>>()
     private val ipcInbox = IpcInbox()
     private val loadErrors = ConcurrentHashMap<Long, ConcurrentLinkedQueue<Pair<Long, WebViewError>>>()
+    private val channels = ConcurrentHashMap<Long, AttestedMessageChannel>()
 
     /** Registers a waiter and returns its request id; [complete] runs once, with null on failure. */
     fun <T> request(
@@ -68,6 +73,14 @@ internal object WebKitLinuxBridge {
         navigateListeners[handle]?.remove(listener)
     }
 
+    /** Messages of the attested channel of [handle] go to [channel] from now on. */
+    fun registerChannel(
+        handle: Long,
+        channel: AttestedMessageChannel,
+    ) {
+        channels[handle] = channel
+    }
+
     fun drainIpcMessages(handle: Long): List<String> = ipcInbox.drain(handle)
 
     fun drainLoadErrors(handle: Long): List<Pair<Long, WebViewError>> {
@@ -82,6 +95,7 @@ internal object WebKitLinuxBridge {
         navigateListeners.remove(handle)
         ipcInbox.close(handle)
         loadErrors.remove(handle)
+        channels.remove(handle)
         pending.entries
             .filter { it.value.handle == handle }
             .forEach { answer(it.key, null) }
@@ -115,6 +129,40 @@ internal object WebKitLinuxBridge {
         val element = runCatching { Json.parseToJsonElement(json) }.getOrNull()
         val message = (element as? JsonPrimitive)?.takeIf { it.isString }?.content ?: json
         ipcInbox.offer(handle, message)
+    }
+
+    /**
+     * A message on the attested channel, as the relay script in the channel's script world enveloped
+     * it ([raw]). The page cannot reach that handler, so the envelope's origin and frame are the
+     * relay's own reading of the document it runs in. The page's promise waits for
+     * [nativeChannelReply] with [replyId], which the native side rejects when the view is released
+     * first.
+     */
+    @JvmStatic
+    fun nativeOnChannelMessage(
+        handle: Long,
+        replyId: Long,
+        raw: String,
+    ) {
+        val channel = channels[handle]
+        val envelope = AttestedChannelScripts.parseLinuxEnvelope(raw)
+        if (channel == null || envelope == null) {
+            KLogger.w(tag = "WebKitGTK") { "a channel message could not be delivered" }
+            nativeChannelReply(handle, replyId, null)
+            return
+        }
+        val message =
+            AttestedMessage(
+                body = envelope.body,
+                origin = AttestedChannelScripts.originOf(envelope.origin),
+                isMainFrame = envelope.isMainFrame,
+            )
+        val replied = AtomicBoolean(false)
+        runCatching {
+            channel.onMessage(message) { payload ->
+                if (replied.compareAndSet(false, true)) nativeChannelReply(handle, replyId, payload)
+            }
+        }.onFailure { KLogger.e(it, tag = "WebKitGTK") { "channel \"${channel.name}\" onMessage threw" } }
     }
 
     /** A main-frame load failed; [navigation] is the count of finished navigations it made. */
@@ -174,6 +222,10 @@ internal object WebKitLinuxBridge {
         javascriptEnabled: Boolean,
         zoomLevel: Double,
         backgroundArgb: Int,
+        channelName: String?,
+        channelWorld: String?,
+        channelRelay: String?,
+        channelShim: String?,
     ): Long
 
     /** GTK thread only: the `GtkWidget*` with a reference of its own, released by [nativeReleaseWidget]. */
@@ -182,6 +234,16 @@ internal object WebKitLinuxBridge {
     @JvmStatic external fun nativeReleaseWidget(widget: Long)
 
     @JvmStatic external fun nativeRelease(handle: Long)
+
+    /**
+     * Resolves the page's promise of the channel message [replyId] with [payload], or rejects it when
+     * [payload] is null. Any thread.
+     */
+    @JvmStatic external fun nativeChannelReply(
+        handle: Long,
+        replyId: Long,
+        payload: String?,
+    )
 
     @JvmStatic external fun nativeLoadUrl(
         handle: Long,

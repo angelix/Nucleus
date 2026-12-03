@@ -47,4 +47,14 @@ class LinuxX11WebViewTortureTest :
     @Test fun `closing a window with live WebViews answers every call`() = scenario("window-close")
 
     @Test fun `concurrent captures each get an image`() = scenario("screenshot")
+
+    @Test fun `the attested channel carries the page's origin and answers it`() = scenario("channel")
+
+    @Test fun `a frame is never attested as the page`() = scenario("channel-frames")
+
+    @Test fun `a channel reply reaches only the document that asked`() = scenario("channel-stale")
+
+    @Test fun `a page cannot forge the channel, its replies or its origin`() = scenario("channel-forgery")
+
+    @Test fun `the channel outlives what a page does to itself`() = scenario("channel-page-changes")
 }

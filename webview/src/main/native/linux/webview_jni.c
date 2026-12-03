@@ -7,6 +7,7 @@ static JavaVM *g_jvm = NULL;
 static jclass g_bridge = NULL;
 static jmethodID g_on_navigate = NULL;
 static jmethodID g_on_ipc = NULL;
+static jmethodID g_on_channel = NULL;
 static jmethodID g_on_js_result = NULL;
 static jmethodID g_on_cookies = NULL;
 static jmethodID g_on_screenshot = NULL;
@@ -23,11 +24,13 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     (*env)->DeleteLocalRef(env, local);
     g_on_navigate = (*env)->GetStaticMethodID(env, g_bridge, "nativeOnNavigate", "(JLjava/lang/String;)Z");
     g_on_ipc = (*env)->GetStaticMethodID(env, g_bridge, "nativeOnIpcMessage", "(JLjava/lang/String;)V");
+    g_on_channel = (*env)->GetStaticMethodID(env, g_bridge, "nativeOnChannelMessage", "(JJLjava/lang/String;)V");
     g_on_js_result = (*env)->GetStaticMethodID(env, g_bridge, "nativeOnJsResult", "(JJLjava/lang/String;)V");
     g_on_cookies = (*env)->GetStaticMethodID(env, g_bridge, "nativeOnCookiesResult", "(JJLjava/lang/String;)V");
     g_on_screenshot = (*env)->GetStaticMethodID(env, g_bridge, "nativeOnScreenshotResult", "(JJ[B)V");
     g_on_load_error = (*env)->GetStaticMethodID(env, g_bridge, "nativeOnLoadError", "(JJILjava/lang/String;)V");
-    if (!g_on_navigate || !g_on_ipc || !g_on_js_result || !g_on_cookies || !g_on_screenshot || !g_on_load_error) {
+    if (!g_on_navigate || !g_on_ipc || !g_on_channel || !g_on_js_result || !g_on_cookies || !g_on_screenshot ||
+        !g_on_load_error) {
         nucleus_jni_clear_exception(env);
         return JNI_ERR;
     }
@@ -174,6 +177,19 @@ static void call_request(jmethodID method, jlong handle, jlong request_id, const
 
 void webview_call_ipc(jlong handle, const gchar *json) {
     call_string(g_on_ipc, handle, json);
+}
+
+gboolean webview_call_channel(jlong handle, jlong reply_id, const gchar *envelope) {
+    JNIEnv *env = webview_env();
+    if (env == NULL) return FALSE;
+    jstring jenvelope = webview_jstring(env, envelope);
+    if (jenvelope == NULL) {
+        nucleus_jni_clear_exception(env); // OutOfMemoryError
+        return FALSE;
+    }
+    (*env)->CallStaticVoidMethod(env, g_bridge, g_on_channel, handle, reply_id, jenvelope);
+    (*env)->DeleteLocalRef(env, jenvelope);
+    return nucleus_jni_clear_exception(env) ? FALSE : TRUE;
 }
 
 void webview_call_js_result(jlong handle, jlong request_id, const gchar *json) {

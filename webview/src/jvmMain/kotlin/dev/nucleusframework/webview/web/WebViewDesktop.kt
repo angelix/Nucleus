@@ -96,6 +96,7 @@ public actual fun defaultWebViewFactory(param: WebViewFactoryParam): NativeWebVi
                 zoomLevel = settings.zoomLevel,
                 transparent = desktop.transparent,
                 backgroundColor = background,
+                messageChannel = desktop.messageChannel,
             )
         if (view.isCreated) return view
         KLogger.e(tag = "WebView") { "WebKitGTK could not be created; the WebView stays empty" }

@@ -75,6 +75,16 @@ class LinuxWebViewTortureTest :
 
     @Test fun `a right click opens the context menu without crashing`() = scenario("context-menu")
 
+    @Test fun `the attested channel carries the page's origin and answers it`() = scenario("channel")
+
+    @Test fun `a frame is never attested as the page`() = scenario("channel-frames")
+
+    @Test fun `a channel reply reaches only the document that asked`() = scenario("channel-stale")
+
+    @Test fun `a page cannot forge the channel, its replies or its origin`() = scenario("channel-forgery")
+
+    @Test fun `the channel outlives what a page does to itself`() = scenario("channel-page-changes")
+
     @Test fun `the app exits cleanly while Compose holds the keyboard over a WebView`() =
         scenario("exit-focused", timeoutS = 60) { exitCode, _ ->
             assertTrue(exitCode == 0, "the JVM exited with $exitCode")

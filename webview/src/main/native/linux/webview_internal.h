@@ -38,6 +38,16 @@ struct NucleusWebView {
     gboolean cached_can_go_forward;
     gint64 completed_navigations;
 
+    /*
+     * Attested channel (GTK thread), all NULL without one: its name and script world, the page
+     * promises still waiting for the host's reply (reply id -> WebKitScriptMessageReply), and the
+     * context reply values are made in.
+     */
+    gchar *channel_name;
+    gchar *channel_world;
+    GHashTable *pending_replies;
+    JSCContext *reply_context;
+
     gint ref_count; /* atomic: registry + work in flight */
 };
 
@@ -61,6 +71,8 @@ jstring webview_jstring(JNIEnv *env, const gchar *utf8);
 void webview_json_append(GString *out, const gchar *utf8);
 gboolean webview_call_navigate(jlong handle, const gchar *url);
 void webview_call_ipc(jlong handle, const gchar *json);
+/* Hands a message of the attested channel to Kotlin; FALSE when it did not get there. */
+gboolean webview_call_channel(jlong handle, jlong reply_id, const gchar *envelope);
 void webview_call_js_result(jlong handle, jlong request_id, const gchar *json);
 void webview_call_cookies(jlong handle, jlong request_id, const gchar *json);
 void webview_call_screenshot(jlong handle, jlong request_id, const guint8 *png, gsize length);
